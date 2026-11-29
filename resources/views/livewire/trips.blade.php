@@ -2,7 +2,7 @@
     <div class="flex items-center justify-between gap-4">
         <div>
             <flux:heading size="xl">{{ __('Viajes') }}</flux:heading>
-            <flux:subheading>{{ __('Viajes por camión, conductor y ruta.') }}</flux:subheading>
+            <flux:subheading>{{ __('Un viaje es un recorrido de un camión en el día, con uno o varios cobros.') }}</flux:subheading>
         </div>
 
         @can('create', \App\Models\Trip::class)
@@ -15,7 +15,7 @@
     <div class="mt-6 max-w-sm">
         <flux:input
             wire:model.live.debounce.300ms="search"
-            :placeholder="__('Buscar por placa, conductor o ruta...')"
+            :placeholder="__('Buscar por placa, conductor, ruta o cliente...')"
             icon="magnifying-glass"
         />
     </div>
@@ -25,10 +25,11 @@
             <flux:table.columns>
                 <flux:table.column>{{ __('Camión') }}</flux:table.column>
                 <flux:table.column>{{ __('Conductor') }}</flux:table.column>
-                <flux:table.column>{{ __('Ruta') }}</flux:table.column>
+                <flux:table.column>{{ __('Ruta principal') }}</flux:table.column>
+                <flux:table.column>{{ __('Clientes') }}</flux:table.column>
                 <flux:table.column>{{ __('Fecha') }}</flux:table.column>
                 <flux:table.column align="end">{{ __('Distancia') }}</flux:table.column>
-                <flux:table.column align="end">{{ __('Precio') }}</flux:table.column>
+                <flux:table.column align="end">{{ __('Cobrado') }}</flux:table.column>
                 <flux:table.column></flux:table.column>
             </flux:table.columns>
 
@@ -38,14 +39,22 @@
                         <flux:table.cell variant="strong">{{ $trip->truck->plate }}</flux:table.cell>
                         <flux:table.cell>{{ $trip->driver->name }}</flux:table.cell>
                         <flux:table.cell>{{ $trip->route->name }}</flux:table.cell>
+                        <flux:table.cell class="max-w-64 whitespace-normal">
+                            {{ $trip->charges->map(fn ($charge) => $charge->customer?->name)->filter()->unique()->join(', ') ?: __('Sin cliente') }}
+                        </flux:table.cell>
                         <flux:table.cell>{{ $trip->actual_end?->format('d/m/Y') ?? '—' }}</flux:table.cell>
                         <flux:table.cell align="end">
                             {{ $trip->distance !== null ? number_format((float) $trip->distance, 1).' km' : '—' }}
-                            @if ($trip->distance_estimated)
+                            @if ($trip->distance !== null)
                                 <flux:badge size="sm" color="amber">{{ __('est.') }}</flux:badge>
                             @endif
                         </flux:table.cell>
-                        <flux:table.cell align="end">₡{{ number_format((float) $trip->price, 2) }}</flux:table.cell>
+                        <flux:table.cell align="end">
+                            ₡{{ number_format((float) $trip->price, 2) }}
+                            @if ($trip->charges->count() > 1)
+                                <div class="text-xs text-zinc-500">{{ __(':count cobros', ['count' => $trip->charges->count()]) }}</div>
+                            @endif
+                        </flux:table.cell>
                         <flux:table.cell align="end">
                             <div class="flex justify-end gap-2">
                                 @can('update', $trip)
@@ -59,7 +68,7 @@
                     </flux:table.row>
                 @empty
                     <flux:table.row>
-                        <flux:table.cell colspan="7" class="text-center text-zinc-500">
+                        <flux:table.cell colspan="8" class="text-center text-zinc-500">
                             {{ __('No hay viajes registrados todavía.') }}
                         </flux:table.cell>
                     </flux:table.row>
@@ -68,7 +77,7 @@
         </flux:table>
     </div>
 
-    <flux:modal name="trip-form" class="md:w-[40rem]" @close="resetForm">
+    <flux:modal name="trip-form" class="w-full md:w-[46rem] md:max-w-[46rem]" @close="resetForm">
         <form wire:submit="save" class="space-y-6">
             <flux:heading size="lg">
                 {{ $editingId ? __('Editar viaje') : __('Nuevo viaje') }}
@@ -90,47 +99,70 @@
                     @endforeach
                 </flux:select>
 
-                <flux:select wire:model.live="route_id" :label="__('Ruta')" required>
+                <flux:select wire:model.live="route_id" :label="__('Ruta principal')" required>
                     <flux:select.option value="">{{ __('Seleccione una ruta') }}</flux:select.option>
                     @foreach ($this->routeOptions as $id => $name)
                         <flux:select.option :value="$id">{{ $name }}</flux:select.option>
                     @endforeach
                 </flux:select>
 
-                <flux:select wire:model.live="rate_agreement_id" :label="__('Acuerdo de tarifa (opcional)')">
-                    <flux:select.option value="">{{ __('Sin acuerdo — precio manual') }}</flux:select.option>
-                    @foreach ($this->rateAgreementOptions as $id => $label)
-                        <flux:select.option :value="$id">{{ $label }}</flux:select.option>
-                    @endforeach
-                </flux:select>
-
                 <flux:field>
-                    <flux:input wire:model.blur="distance" :label="__('Distancia (km)')" type="number" step="0.01" required />
-                    @if ($distance_estimated)
-                        <flux:text size="sm" class="text-amber-600 dark:text-amber-400">
-                            {{ __('Estimada desde la ruta. Edítala si conoces la distancia real.') }}
-                        </flux:text>
-                    @endif
-                </flux:field>
-
-                <flux:field>
-                    <flux:input wire:model.live.blur="price" :label="__('Precio (₡)')" type="number" step="0.01" required />
-                    @if ($price_suggested && $price_suggested_from)
-                        <flux:text size="sm" class="text-amber-600 dark:text-amber-400">
-                            {{ __('Último precio de esta ruta (:date). Revísalo.', ['date' => $price_suggested_from]) }}
-                        </flux:text>
-                    @endif
-                    @if ($price !== null && (float) $price === 0.0)
-                        <flux:text size="sm" class="font-medium text-brick">
-                            {{ __('El precio es ₡0: este viaje no sumará ingresos.') }}
-                        </flux:text>
-                    @endif
+                    <flux:input wire:model.blur="distance" :label="__('Km del recorrido (con el regreso)')" type="number" step="0.01" required />
+                    <flux:text size="sm" class="text-zinc-500">
+                        {{ __('Estimados. Corrígelos si el recorrido se desvía bastante de la ruta.') }}
+                    </flux:text>
                 </flux:field>
             </div>
 
+            <fieldset class="space-y-3">
+                <legend class="font-medium text-zinc-900 dark:text-white">{{ __('Cobros') }}</legend>
+
+                @if (count($this->customerOptions) === 0)
+                    <flux:callout icon="information-circle" color="amber">
+                        {{ __('Primero crea tus clientes en la pantalla Clientes: cada cobro necesita uno.') }}
+                    </flux:callout>
+                @endif
+
+                @foreach ($charges as $index => $row)
+                    <div wire:key="charge-{{ $row['key'] }}" class="grid grid-cols-1 items-start gap-3 rounded-lg border border-zinc-200 p-3 sm:grid-cols-[1.4fr_9rem_1fr_auto] dark:border-white/10">
+                        <flux:select wire:model.live="charges.{{ $index }}.customer_id" :label="__('Cliente')">
+                            <flux:select.option value="">{{ __('Seleccione un cliente') }}</flux:select.option>
+                            @foreach ($this->customerOptions as $id => $name)
+                                <flux:select.option :value="$id">{{ $name }}</flux:select.option>
+                            @endforeach
+                        </flux:select>
+
+                        <flux:field>
+                            <flux:label>{{ __('Monto (₡)') }}</flux:label>
+                            <flux:input wire:model.live.blur="charges.{{ $index }}.amount" type="number" step="0.01" />
+                            <flux:error name="charges.{{ $index }}.amount" />
+                            @if ($row['suggested'] && $row['suggested_from'])
+                                <flux:text size="sm" class="text-amber-600 dark:text-amber-400">
+                                    {{ __('El último (:date). Revísalo.', ['date' => $row['suggested_from']]) }}
+                                </flux:text>
+                            @endif
+                        </flux:field>
+
+                        <flux:input wire:model="charges.{{ $index }}.description" :label="__('Detalle (opcional)')" :placeholder="__('Ej.: cartón, escuelas')" />
+
+                        <flux:button type="button" variant="ghost" icon="x-mark" class="sm:mt-8" wire:click="removeCharge({{ $index }})" :disabled="count($charges) <= 1" aria-label="{{ __('Quitar cobro') }}" />
+                    </div>
+                @endforeach
+
+                <flux:error name="charges" />
+
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <flux:button type="button" size="sm" variant="outline" icon="plus" wire:click="addCharge">{{ __('Agregar cobro') }}</flux:button>
+                    <p class="text-zinc-600 dark:text-zinc-300">
+                        {{ __('Total del viaje') }}
+                        <span class="ms-2 font-display text-2xl font-semibold tabular-nums text-zinc-900 dark:text-white">₡{{ number_format($this->chargesTotal, 0) }}</span>
+                    </p>
+                </div>
+            </fieldset>
+
             @if ($this->isPossibleDuplicate)
                 <flux:callout icon="exclamation-triangle" color="red">
-                    {{ __('Ya hay un viaje de esta ruta para este camión en esta fecha. Guárdalo solo si de verdad se hizo dos veces.') }}
+                    {{ __('Ya hay un viaje de esta ruta para este camión en esta fecha. Si es el mismo recorrido, edítalo y agrega ahí el cobro.') }}
                 </flux:callout>
             @endif
 
@@ -140,18 +172,12 @@
                     <ul class="mt-1 space-y-0.5">
                         @foreach ($this->sameDayTrips as $recorded)
                             <li wire:key="same-day-{{ $recorded->id }}" class="flex justify-between gap-3 text-sm text-zinc-600 dark:text-zinc-300">
-                                <span>{{ $recorded->route->name }}</span>
+                                <span>{{ $recorded->route->name }} — {{ $recorded->charges->map(fn ($charge) => $charge->customer?->name)->filter()->unique()->join(', ') ?: __('Sin cliente') }}</span>
                                 <span class="tabular-nums">₡{{ number_format((float) $recorded->price, 0) }}</span>
                             </li>
                         @endforeach
                     </ul>
                 </div>
-            @endif
-
-            @if ($rate_agreement_id === '')
-                <flux:callout icon="information-circle" color="blue">
-                    {{ __('Sin un acuerdo de tarifa, este viaje no podrá atribuirse a un cliente hasta que se facture.') }}
-                </flux:callout>
             @endif
 
             <div class="flex flex-wrap justify-end gap-3">

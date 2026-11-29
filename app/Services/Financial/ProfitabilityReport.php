@@ -21,9 +21,12 @@ use App\Models\Truck;
  * The cost of a truck that did no trips in the period has nobody to be
  * charged to; it is reported as `unallocated_cost`, so
  * `revenue - total_cost` always equals the fleet net profit on the dashboard.
- * Trips with neither a rate agreement nor an invoice cannot be tied to a
- * customer and appear under a "no customer" row (key `null`) instead of being
- * guessed or dropped.
+ *
+ * A trip can bill several customers (its charges, docs/decisions/0005). The
+ * trip's cost is split among them by what each one pays, so every customer
+ * on one run shows that run's margin. Km are not split among customers.
+ * Charges with no customer (trips recorded before one was required) appear
+ * under a "no customer" row (key `null`) instead of being guessed or dropped.
  *
  * @phpstan-type ProfitRow array{
  *     key: int|null, name: string, trips: int, km: float,
@@ -39,10 +42,7 @@ use App\Models\Truck;
  */
 class ProfitabilityReport
 {
-    public function __construct(
-        private readonly CostCalculator $costCalculator,
-        private readonly FinancialCalculator $financialCalculator,
-    ) {}
+    public function __construct(private readonly CostCalculator $costCalculator) {}
 
     /**
      * @return ProfitabilityBreakdown
@@ -56,7 +56,7 @@ class ProfitabilityReport
             ->where('status', TripStatus::Completed)
             ->whereIn('truck_id', $trucks->modelKeys())
             ->whereBetween('actual_end', [$period->start->copy()->startOfDay(), $period->end->copy()->endOfDay()])
-            ->with(['rateAgreement', 'invoiceTrip.invoice'])
+            ->with('charges')
             ->get();
 
         $kmByTruck = [];
@@ -82,7 +82,10 @@ class ProfitabilityReport
             $allocated += $cost;
 
             $this->accumulate($byRoute, $trip->route_id, $km, $price, $cost);
-            $this->accumulate($byCustomer, $this->financialCalculator->resolveTripCustomerId($trip) ?? 'none', $km, $price, $cost);
+
+            foreach ($this->customerShares($trip, $price, $cost) as $customerId => $share) {
+                $this->accumulate($byCustomer, $customerId, 0.0, $share['revenue'], $share['cost']);
+            }
         }
 
         $totalCost = array_sum(array_column($costs, 'total_cost'));
@@ -91,7 +94,7 @@ class ProfitabilityReport
             'routes' => $this->rows($byRoute, Route::query()->whereIn('id', array_keys($byRoute))->pluck('name', 'id')->all(), 'Ruta eliminada'),
             'customers' => $this->rows(
                 $byCustomer,
-                Customer::query()->whereIn('id', array_filter(array_keys($byCustomer), 'is_int'))->pluck('name', 'id')->all(),
+                Customer::withTrashed()->whereIn('id', array_filter(array_keys($byCustomer), 'is_int'))->pluck('name', 'id')->all(),
                 'Cliente eliminado',
             ),
             'trips' => $trips->count(),
@@ -101,6 +104,45 @@ class ProfitabilityReport
             'unallocated_cost' => round($totalCost - $allocated, 2),
             'profit_net' => round($revenue - $totalCost, 2),
         ];
+    }
+
+    /**
+     * One trip's revenue and cost per customer, in proportion to what each
+     * pays. A customer with several charges on the trip counts once. The last
+     * share takes the rounding remainder so the parts add up to the trip.
+     *
+     * @return array<int|string, array{revenue: float, cost: float}> keyed by customer id, or 'none'
+     */
+    private function customerShares(Trip $trip, float $price, float $cost): array
+    {
+        $amounts = [];
+
+        foreach ($trip->charges as $charge) {
+            $key = $charge->customer_id ?? 'none';
+            $amounts[$key] = ($amounts[$key] ?? 0.0) + (float) $charge->amount;
+        }
+
+        if ($amounts === []) {
+            return ['none' => ['revenue' => $price, 'cost' => $cost]];
+        }
+
+        $billed = array_sum($amounts);
+        $shares = [];
+        $revenueLeft = $price;
+        $costLeft = $cost;
+        $last = array_key_last($amounts);
+
+        foreach ($amounts as $key => $amount) {
+            $weight = $billed > 0 ? $amount / $billed : 1 / count($amounts);
+            $revenue = $key === $last ? round($revenueLeft, 2) : round($price * $weight, 2);
+            $share = $key === $last ? round($costLeft, 2) : round($cost * $weight, 2);
+
+            $shares[$key] = ['revenue' => $revenue, 'cost' => $share];
+            $revenueLeft -= $revenue;
+            $costLeft -= $share;
+        }
+
+        return $shares;
     }
 
     /**

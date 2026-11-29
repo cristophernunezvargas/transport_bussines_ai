@@ -4,21 +4,34 @@ namespace App\Livewire\Trips;
 
 use App\Enums\TripStatus;
 use App\Http\Requests\StoreTripRequest;
+use App\Models\Customer;
 use App\Models\Driver;
-use App\Models\RateAgreement;
 use App\Models\Route;
 use App\Models\Trip;
+use App\Models\TripCharge;
 use App\Models\Truck;
 use Flux\Flux;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 use Livewire\WithPagination;
 
 /**
+ * A trip is one run of a truck within a day, from leaving the base until it
+ * is back. Its km are counted once; each billed job inside it is a charge
+ * with its own customer and amount (docs/decisions/0005).
+ *
+ * @phpstan-type ChargeRow array{
+ *     key: string, id: int|null, customer_id: string,
+ *     amount: float|int|string|null, description: string|null,
+ *     suggested: bool, suggested_from: string|null,
+ * }
+ *
  * @property-read Collection<int, Trip> $sameDayTrips
  */
 #[Title('Viajes')]
@@ -36,23 +49,16 @@ class Index extends Component
 
     public string $route_id = '';
 
-    public string $rate_agreement_id = '';
-
     public ?float $distance = null;
 
-    public bool $distance_estimated = true;
-
-    public ?float $price = null;
-
     /**
-     * True while the price was filled in for the person (the route's last
-     * price, or a rate agreement), so choosing another route may replace it.
-     * A typed price is never overwritten.
+     * The trip's charges as edited in the form. `suggested` is true while the
+     * amount was filled in for the person, so changing the customer or route
+     * may replace it; a typed amount is never overwritten.
+     *
+     * @var list<ChargeRow>
      */
-    public bool $price_suggested = false;
-
-    /** Date of the trip the suggested price comes from, for the hint. */
-    public ?string $price_suggested_from = null;
+    public array $charges = [];
 
     /**
      * "Fecha de realización" — the trip's completion date. Defaults to
@@ -82,12 +88,13 @@ class Index extends Component
     public function trips(): LengthAwarePaginator
     {
         return Trip::query()
-            ->with(['truck', 'driver', 'route'])
+            ->with(['truck', 'driver', 'route', 'charges.customer'])
             ->when($this->search !== '', function ($query): void {
                 $term = "%{$this->search}%";
                 $query->whereHas('truck', fn ($q) => $q->where('plate', 'like', $term))
                     ->orWhereHas('driver', fn ($q) => $q->where('name', 'like', $term))
-                    ->orWhereHas('route', fn ($q) => $q->where('name', 'like', $term));
+                    ->orWhereHas('route', fn ($q) => $q->where('name', 'like', $term))
+                    ->orWhereHas('charges.customer', fn ($q) => $q->where('name', 'like', $term));
             })
             ->orderByDesc('actual_end')
             ->orderByDesc('id')
@@ -122,28 +129,12 @@ class Index extends Component
     }
 
     /**
-     * Rate agreements for the currently selected route (or customer-wide
-     * agreements with no route), used only to prefill the price/customer —
-     * trips.price stays authoritative and editable after selection.
-     *
      * @return array<int, string>
      */
     #[Computed]
-    public function rateAgreementOptions(): array
+    public function customerOptions(): array
     {
-        if ($this->route_id === '') {
-            return [];
-        }
-
-        return RateAgreement::query()
-            ->with('customer')
-            ->where('active', true)
-            ->where(fn ($q) => $q->where('route_id', $this->route_id)->orWhereNull('route_id'))
-            ->get()
-            ->mapWithKeys(fn (RateAgreement $agreement) => [
-                $agreement->id => "{$agreement->customer->name} — ₡".number_format((float) $agreement->price, 2),
-            ])
-            ->all();
+        return Customer::query()->orderBy('name')->pluck('name', 'id')->all();
     }
 
     /**
@@ -161,7 +152,7 @@ class Index extends Component
         }
 
         return Trip::query()
-            ->with('route')
+            ->with(['route', 'charges.customer'])
             ->where('truck_id', $this->truck_id)
             ->whereDate('actual_end', $this->actual_end)
             ->when($this->editingId, fn ($query) => $query->whereKeyNot($this->editingId))
@@ -180,52 +171,72 @@ class Index extends Component
     }
 
     /**
+     * What the trip bills in total — becomes `trips.price` on save.
+     */
+    #[Computed]
+    public function chargesTotal(): float
+    {
+        return round(array_sum(array_map(fn (array $row) => (float) $row['amount'], $this->charges)), 2);
+    }
+
+    /**
      * Selecting a route defaults the trip's distance to its standard_km
-     * (docs/decisions/0002) and clears any rate agreement tied to the
-     * previous route.
+     * (docs/decisions/0002) and refreshes any suggested amounts.
      */
     public function updatedRouteId(): void
     {
-        $this->rate_agreement_id = '';
-
         $route = $this->route_id !== '' ? Route::find($this->route_id) : null;
 
         if ($route !== null) {
             $this->distance = (float) $route->standard_km;
-            $this->distance_estimated = true;
         }
 
-        $this->suggestPrice();
-    }
-
-    public function updatedPrice(): void
-    {
-        $this->price_suggested = false;
-        $this->price_suggested_from = null;
+        foreach (array_keys($this->charges) as $index) {
+            $this->suggestAmount($index);
+        }
     }
 
     /**
-     * A manual edit to the distance means it's no longer the route's
-     * default — mark it as a real, non-estimated value.
+     * @param  string  $key  e.g. "0.customer_id"
      */
-    public function updatedDistance(): void
+    public function updatedCharges(mixed $value, string $key): void
     {
-        $this->distance_estimated = false;
+        [$index, $field] = array_pad(explode('.', $key, 2), 2, '');
+        $index = (int) $index;
+
+        if (! isset($this->charges[$index])) {
+            return;
+        }
+
+        if ($field === 'customer_id') {
+            $this->suggestAmount($index);
+        }
+
+        if ($field === 'amount') {
+            $row = $this->charges[$index];
+            $row['suggested'] = false;
+            $row['suggested_from'] = null;
+            $this->putCharge($index, $row);
+        }
+    }
+
+    public function addCharge(): void
+    {
+        $this->charges[] = $this->chargeRow();
     }
 
     /**
-     * Selecting a rate agreement defaults the price to its negotiated rate;
-     * the field stays editable since trips.price is always authoritative.
+     * Drop a line from the form; nothing is deleted until the trip is saved.
+     * A trip always keeps at least one charge.
      */
-    public function updatedRateAgreementId(): void
+    public function removeCharge(int $index): void
     {
-        $agreement = $this->rate_agreement_id !== '' ? RateAgreement::find($this->rate_agreement_id) : null;
-
-        if ($agreement !== null) {
-            $this->price = (float) $agreement->price;
-            $this->price_suggested = true;
-            $this->price_suggested_from = null;
+        if (count($this->charges) <= 1) {
+            return;
         }
+
+        $this->charges = array_values(array_filter($this->charges, fn (int $position) => $position !== $index, ARRAY_FILTER_USE_KEY));
+        $this->resetErrorBag();
     }
 
     /**
@@ -246,17 +257,22 @@ class Index extends Component
     {
         $this->authorize('update', $trip);
 
+        $this->resetErrorBag();
         $this->editingId = $trip->id;
         $this->truck_id = (string) $trip->truck_id;
         $this->driver_id = (string) $trip->driver_id;
         $this->route_id = (string) $trip->route_id;
-        $this->rate_agreement_id = $trip->rate_agreement_id !== null ? (string) $trip->rate_agreement_id : '';
         $this->distance = $trip->distance !== null ? (float) $trip->distance : null;
-        $this->distance_estimated = $trip->distance_estimated;
-        $this->price = $trip->price !== null ? (float) $trip->price : null;
         $this->actual_end = $trip->actual_end?->toDateString();
-        $this->price_suggested = false;
-        $this->price_suggested_from = null;
+
+        $this->charges = array_values($trip->charges()->orderBy('id')->get()
+            ->map(fn (TripCharge $charge) => $this->chargeRow($charge->id, (string) $charge->customer_id, (float) $charge->amount, $charge->description))
+            ->all());
+
+        // A trip with no charge rows yet still shows its price as one line.
+        if ($this->charges === []) {
+            $this->charges = [$this->chargeRow(amount: $trip->price !== null ? (float) $trip->price : null)];
+        }
 
         Flux::modal('trip-form')->show();
     }
@@ -289,79 +305,15 @@ class Index extends Component
 
         $this->persist();
 
-        $this->reset(['route_id', 'rate_agreement_id', 'distance', 'price', 'price_suggested', 'price_suggested_from']);
-        $this->distance_estimated = true;
-        unset($this->sameDayTrips, $this->isPossibleDuplicate);
+        $this->reset(['route_id', 'distance']);
+        $this->charges = [$this->chargeRow()];
+        unset($this->sameDayTrips, $this->isPossibleDuplicate, $this->chargesTotal);
 
         Flux::toast(variant: 'success', text: __('Viaje guardado. Agrega el siguiente.'));
     }
 
     /**
-     * Fill the price with what this route was last charged, on a new trip and
-     * only while the person has not typed one.
-     */
-    private function suggestPrice(): void
-    {
-        if ($this->editingId !== null || ($this->price !== null && ! $this->price_suggested)) {
-            return;
-        }
-
-        $last = $this->route_id === '' ? null : Trip::query()
-            ->where('route_id', $this->route_id)
-            ->where('price', '>', 0)
-            ->orderByDesc('actual_end')
-            ->orderByDesc('id')
-            ->first();
-
-        $this->price = $last !== null ? (float) $last->price : null;
-        $this->price_suggested = $last !== null;
-        $this->price_suggested_from = $last?->actual_end?->format('d/m/Y');
-    }
-
-    /**
-     * Validate, authorize and persist the trip being created or edited.
-     */
-    private function persist(): Trip
-    {
-        $trip = $this->editingId ? Trip::findOrFail($this->editingId) : null;
-
-        $this->authorize($trip ? 'update' : 'create', $trip ?? Trip::class);
-
-        // Built explicitly (not $this->validate()) so an unselected
-        // rate_agreement_id ('' from the select) can normalize to null
-        // before the "nullable"+"integer" rule sees it.
-        $validated = Validator::make([
-            'truck_id' => $this->truck_id,
-            'driver_id' => $this->driver_id,
-            'route_id' => $this->route_id,
-            'rate_agreement_id' => $this->rate_agreement_id !== '' ? $this->rate_agreement_id : null,
-            'distance' => $this->distance,
-            'distance_estimated' => $this->distance_estimated,
-            'price' => $this->price,
-            'actual_end' => $this->actual_end,
-        ], StoreTripRequest::buildRules())->validate();
-
-        if ($trip) {
-            $trip->update($validated);
-        } else {
-            // Every trip is captured after the fact — never planned ahead in
-            // this UI — so it's always completed, rather than asking for a
-            // status too.
-            $validated['status'] = TripStatus::Completed;
-
-            // created_by is intentionally not mass-assignable — set it directly.
-            $trip = new Trip($validated);
-            $trip->created_by = auth()->user()->id;
-            $trip->save();
-        }
-
-        unset($this->trips);
-
-        return $trip;
-    }
-
-    /**
-     * Delete a trip.
+     * Delete a trip (its charges go with it).
      */
     public function delete(Trip $trip): void
     {
@@ -378,9 +330,163 @@ class Index extends Component
      */
     public function resetForm(): void
     {
-        $this->reset(['editingId', 'truck_id', 'driver_id', 'route_id', 'rate_agreement_id', 'distance', 'price', 'price_suggested', 'price_suggested_from']);
-        $this->distance_estimated = true;
+        $this->reset(['editingId', 'truck_id', 'driver_id', 'route_id', 'distance']);
+        $this->charges = [$this->chargeRow()];
         $this->actual_end = now()->toDateString();
         $this->resetErrorBag();
+    }
+
+    /**
+     * @return ChargeRow
+     */
+    private function chargeRow(?int $id = null, string $customerId = '', ?float $amount = null, ?string $description = null): array
+    {
+        return [
+            'key' => Str::random(8),
+            'id' => $id,
+            'customer_id' => $customerId,
+            'amount' => $amount,
+            'description' => $description,
+            'suggested' => false,
+            'suggested_from' => null,
+        ];
+    }
+
+    /**
+     * @param  ChargeRow  $row
+     */
+    private function putCharge(int $index, array $row): void
+    {
+        $this->charges = array_values(array_replace($this->charges, [$index => $row]));
+    }
+
+    /**
+     * Fill a line's amount with what that customer was last charged on this
+     * route, only while the person has not typed one.
+     */
+    private function suggestAmount(int $index): void
+    {
+        $row = $this->charges[$index];
+        $isEmpty = $row['amount'] === null || $row['amount'] === '';
+
+        if (! $isEmpty && ! $row['suggested']) {
+            return;
+        }
+
+        $last = $this->route_id === '' || $row['customer_id'] === '' ? null : TripCharge::query()
+            ->select('trip_charges.*')
+            ->join('trips', 'trips.id', '=', 'trip_charges.trip_id')
+            ->where('trips.route_id', $this->route_id)
+            ->where('trip_charges.customer_id', $row['customer_id'])
+            ->when($this->editingId, fn ($query) => $query->where('trip_charges.trip_id', '!=', $this->editingId))
+            ->orderByDesc('trips.actual_end')
+            ->orderByDesc('trip_charges.id')
+            ->with('trip')
+            ->first();
+
+        $row['amount'] = $last !== null ? (float) $last->amount : null;
+        $row['suggested'] = $last !== null;
+        $row['suggested_from'] = $last?->trip->actual_end?->format('d/m/Y');
+        $this->putCharge($index, $row);
+    }
+
+    /**
+     * Validate, authorize and persist the trip and its charges.
+     */
+    private function persist(): Trip
+    {
+        $trip = $this->editingId ? Trip::findOrFail($this->editingId) : null;
+
+        $this->authorize($trip ? 'update' : 'create', $trip ?? Trip::class);
+
+        $validated = Validator::make([
+            'truck_id' => $this->truck_id,
+            'driver_id' => $this->driver_id,
+            'route_id' => $this->route_id,
+            'distance' => $this->distance,
+            // No odometer per trip: every distance is an estimate (ADR 0002),
+            // including one adjusted by hand.
+            'distance_estimated' => true,
+            'actual_end' => $this->actual_end,
+            'charges' => array_map(fn (array $row) => [
+                'customer_id' => $row['customer_id'] === '' ? null : $row['customer_id'],
+                'amount' => $row['amount'] === '' ? null : $row['amount'],
+                'description' => trim((string) $row['description']) ?: null,
+            ], $this->charges),
+        ], StoreTripRequest::buildRules($this->customerOptionalRows($trip)), StoreTripRequest::chargeMessages())->validate();
+
+        $lines = array_values($validated['charges']);
+        unset($validated['charges']);
+        $validated['price'] = round(array_sum(array_map(fn (array $line) => (float) $line['amount'], $lines)), 2);
+
+        $trip = DB::transaction(function () use ($trip, $validated, $lines): Trip {
+            if ($trip) {
+                $trip->update($validated);
+            } else {
+                // Every trip is captured after the fact — never planned ahead
+                // in this UI — so it's always completed.
+                $validated['status'] = TripStatus::Completed;
+
+                // created_by is intentionally not mass-assignable — set it directly.
+                $trip = new Trip($validated);
+                $trip->created_by = auth()->user()->id;
+                $trip->save();
+            }
+
+            $this->syncCharges($trip, $lines);
+
+            return $trip;
+        });
+
+        unset($this->trips);
+
+        return $trip;
+    }
+
+    /**
+     * Lines allowed to have no customer: only ones that already existed
+     * without one (read from the database, never trusted from the form).
+     *
+     * @return list<int>
+     */
+    private function customerOptionalRows(?Trip $trip): array
+    {
+        if ($trip === null) {
+            return [];
+        }
+
+        if (! $trip->charges()->exists()) {
+            return [0];
+        }
+
+        $withoutCustomer = $trip->charges()->whereNull('customer_id')->pluck('id')->all();
+
+        return array_keys(array_filter($this->charges, fn (array $row) => in_array($row['id'], $withoutCustomer, true)));
+    }
+
+    /**
+     * Make the trip's charges match the form's lines. A line's id only
+     * counts if it belongs to this trip.
+     *
+     * @param  list<array{customer_id: int|string|null, amount: int|float|string, description: string|null}>  $lines
+     */
+    private function syncCharges(Trip $trip, array $lines): void
+    {
+        $existing = $trip->charges()->get()->keyBy('id');
+        $kept = [];
+
+        foreach ($lines as $index => $line) {
+            $charge = $existing->get($this->charges[$index]['id'] ?? 0);
+
+            if ($charge !== null && ! in_array($charge->id, $kept, true)) {
+                $charge->update($line);
+            } else {
+                $charge = $trip->charges()->create($line);
+            }
+
+            $kept[] = $charge->id;
+        }
+
+        $trip->charges()->whereNotIn('id', $kept)->delete();
     }
 }

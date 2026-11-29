@@ -6,7 +6,6 @@ use App\Enums\TripStatus;
 use App\Livewire\Trips\Index;
 use App\Models\Customer;
 use App\Models\Driver;
-use App\Models\RateAgreement;
 use App\Models\Route;
 use App\Models\Trip;
 use App\Models\Truck;
@@ -64,63 +63,29 @@ class IndexTest extends TestCase
 
         Livewire::test(Index::class)
             ->set('route_id', (string) $route->id)
-            ->assertSet('distance', 42.5)
-            ->assertSet('distance_estimated', true);
+            ->assertSet('distance', 42.5);
     }
 
-    public function test_editing_the_distance_manually_marks_it_as_not_estimated(): void
+    public function test_a_distance_adjusted_by_hand_is_still_an_estimate(): void
     {
+        $truck = Truck::factory()->create();
         $route = Route::factory()->create(['standard_km' => 42.5]);
 
         $this->actingAs(User::factory()->admin()->create());
 
         Livewire::test(Index::class)
+            ->set('truck_id', (string) $truck->id)
+            ->set('driver_id', (string) Driver::factory()->create()->id)
             ->set('route_id', (string) $route->id)
             ->set('distance', 50.0)
-            ->assertSet('distance_estimated', false);
-    }
-
-    public function test_selecting_a_rate_agreement_defaults_the_price(): void
-    {
-        $route = Route::factory()->create();
-        $agreement = RateAgreement::factory()->create(['route_id' => $route->id, 'price' => 75000]);
-
-        $this->actingAs(User::factory()->admin()->create());
-
-        Livewire::test(Index::class)
-            ->set('route_id', (string) $route->id)
-            ->set('rate_agreement_id', (string) $agreement->id)
-            ->assertSet('price', 75000.0);
-    }
-
-    public function test_an_admin_can_create_a_trip_with_a_rate_agreement(): void
-    {
-        $truck = Truck::factory()->create();
-        $driver = Driver::factory()->create();
-        $route = Route::factory()->create(['standard_km' => 30]);
-        $customer = Customer::factory()->create();
-        $agreement = RateAgreement::factory()->create([
-            'customer_id' => $customer->id,
-            'route_id' => $route->id,
-            'price' => 60000,
-        ]);
-
-        $this->actingAs(User::factory()->admin()->create());
-
-        Livewire::test(Index::class)
-            ->set('truck_id', (string) $truck->id)
-            ->set('driver_id', (string) $driver->id)
-            ->set('route_id', (string) $route->id)
-            ->set('rate_agreement_id', (string) $agreement->id)
+            ->set('charges.0.customer_id', (string) Customer::factory()->create()->id)
+            ->set('charges.0.amount', 10000)
             ->call('save')
             ->assertHasNoErrors();
 
-        $this->assertDatabaseHas('trips', [
-            'truck_id' => $truck->id,
-            'rate_agreement_id' => $agreement->id,
-            'price' => '60000.00',
-            'distance' => '30.00',
-        ]);
+        $trip = Trip::where('truck_id', $truck->id)->firstOrFail();
+        $this->assertSame('50.00', $trip->distance);
+        $this->assertTrue($trip->distance_estimated);
     }
 
     public function test_a_new_trip_is_automatically_completed_with_todays_date(): void
@@ -135,7 +100,8 @@ class IndexTest extends TestCase
             ->set('truck_id', (string) $truck->id)
             ->set('driver_id', (string) $driver->id)
             ->set('route_id', (string) $route->id)
-            ->set('price', 10000)
+            ->set('charges.0.customer_id', (string) Customer::factory()->create()->id)
+            ->set('charges.0.amount', 10000)
             ->call('save')
             ->assertHasNoErrors();
 
@@ -157,7 +123,8 @@ class IndexTest extends TestCase
             ->set('truck_id', (string) $truck->id)
             ->set('driver_id', (string) $driver->id)
             ->set('route_id', (string) $route->id)
-            ->set('price', 10000)
+            ->set('charges.0.customer_id', (string) Customer::factory()->create()->id)
+            ->set('charges.0.amount', 10000)
             ->call('save')
             ->assertForbidden();
 
@@ -173,8 +140,9 @@ class IndexTest extends TestCase
 
         Livewire::test(Index::class)
             ->call('edit', $trip)
-            ->assertSet('price', 40000.0)
-            ->set('price', 55000)
+            ->assertSet('charges.0.amount', 40000.0)
+            ->set('charges.0.customer_id', (string) Customer::factory()->create()->id)
+            ->set('charges.0.amount', 55000)
             ->call('save')
             ->assertHasNoErrors();
 
@@ -195,7 +163,8 @@ class IndexTest extends TestCase
             ->set('truck_id', (string) $truck->id)
             ->set('driver_id', (string) $driver->id)
             ->set('route_id', (string) $route->id)
-            ->set('price', 10000)
+            ->set('charges.0.customer_id', (string) Customer::factory()->create()->id)
+            ->set('charges.0.amount', 10000)
             ->set('actual_end', '2026-10-01')
             ->call('save')
             ->assertHasNoErrors();
@@ -217,7 +186,8 @@ class IndexTest extends TestCase
             ->set('truck_id', (string) $truck->id)
             ->set('driver_id', (string) $driver->id)
             ->set('route_id', (string) $route->id)
-            ->set('price', 10000)
+            ->set('charges.0.customer_id', (string) Customer::factory()->create()->id)
+            ->set('charges.0.amount', 10000)
             ->set('actual_end', now()->addDay()->toDateString())
             ->call('save')
             ->assertHasErrors(['actual_end']);

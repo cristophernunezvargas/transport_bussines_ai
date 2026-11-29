@@ -118,14 +118,14 @@ Key modelling decisions baked into the schema (see `docs/decisions/000{1,2,3}-*.
 - `OverheadAllocationService` — computes the overhead pool (prorated `overhead_costs` + `driver_worklogs` pay) and persists the worked-days split to `fixed_cost_allocations` (ADR 0001). `allocate()` is idempotent per period.
 - `CostCalculator` — direct + indirect cost breakdown for a truck/period (§J.1); no capital-cost line.
   `forFleet()` costs every truck at once — one grouped query per cost source and one overhead allocation per period — and is what `FinancialCalculator::fleetSummary()` (the dashboard and PDFs) uses; `forTruck()` is the single-truck path. Both share `breakdown()`, and `FleetSummaryConsistencyTest` pins them to the same numbers. Allocating per truck used to be O(N²) queries and made the dashboard slow.
-- `FinancialCalculator` — the facade: `truckSummary()`, `tripCost()`, `routeProfitability()`, `customerProfitability()`, `fleetSummary()`, `availability()`, `utilization()`. Customer attribution goes through a trip's `rate_agreement` or, failing that, its `invoice_trip.invoice`; a trip with neither is excluded, not guessed.
+- `FinancialCalculator` — the facade: `truckSummary()`, `tripCost()`, `routeProfitability()`, `customerProfitability()`, `fleetSummary()`, `availability()`, `utilization()`. `customerProfitability()` was removed on 2026-11-28: it assumed one customer per trip. Customer attribution now comes only from trip charges, in `ProfitabilityReport` (ADR 0005).
 - `InvoiceCalculator` — derives an invoice's `subtotal`/`tax`/`total` from its `invoice_lines` (IVA is a flat, universal 13%, confirmed no exemptions) and its `status` from its `payment_allocations` vs. `due_date`. `draft`/`sent` are workflow states set by whoever issues the invoice and are never touched here; only `paid`/`partial`/`overdue` are derived. `recalculate()` is idempotent — call it again after any change to an invoice's lines or payment allocations.
 
 **Invoices are issued in a separate, external system — not this one.** The owner
 confirmed this after `InvoiceCalculator` was built (2026-09-15). `invoices`,
 `invoice_lines`, `payments`, and `payment_allocations` stay in the schema (Discovery
-already validated their fields and business rules, and `FinancialCalculator::customerProfitability()`
-falls back to `invoice_trip.invoice` for customer attribution), but **no Invoices/Payments
+already validated their fields and business rules; customer attribution no longer reads invoices — it
+comes from trip charges, ADR 0005, whose backfill used them once), but **no Invoices/Payments
 Livewire screen will be built** — this app never creates or edits an invoice or payment.
 If that data needs to reach this system at all, it arrives by import/sync (a candidate
 for the n8n phase), not by manual entry here. `InvoiceCalculator` stays ready for
@@ -151,20 +151,7 @@ a class literally named `Index`: no `index.blade.php` subpath). Routed in
 Request's rules and authorizes via its Policy on every action (`mount`, `create`, `edit`,
 `save`, `delete`) — never trusts the UI alone.
 
-`Trips` is the more involved screen: selecting a route defaults `distance` to
-`route.standard_km` and flags it `distance_estimated = true`
-(docs/decisions/0002-trip-distance-source.md); editing the distance by hand clears that
-flag. Selecting a `rate_agreement` (filtered to the chosen route, or a customer-wide
-agreement with `route_id = null`) defaults `price` and links the trip to a customer for
-`FinancialCalculator::customerProfitability()` — but `trips.price` stays authoritative
-and editable, and skipping the agreement leaves the trip unattributed to any customer
-until it's invoiced (`docs/database/conceptual-model.md`). `created_by` is intentionally
-excluded from the model's `#[Fillable]` list and set directly (`$trip->created_by = ...`)
-rather than mass-assigned. The component validates through `Validator::make()` with an
-explicit payload — not the usual `$this->validate()` — solely so an unselected
-`rate_agreement_id` (`''` from the `<select>`) normalizes to `null` before the
-`nullable`+`integer` rule sees it; Livewire still catches the resulting
-`ValidationException` and populates the field errors the same way.
+`Trips` is the more involved screen (rewritten 2026-11-28, [ADR 0005](docs/decisions/0005-trips-and-charges.md)). **A trip is one run of a truck within a day**, from leaving the base until it is back: truck, driver, date, *main* route and estimated km including the return, counted once. Its money is a list of **charges** (`trip_charges`, model `TripCharge`): customer (required), amount and an optional free-text detail; one customer may appear several times, and there is no cargo-type catalogue. `trips.price` is computed as the sum of the charges, so the dashboard, PDFs and per-truck figures did not change. `customer_id` is nullable only for charges created by the backfill of older trips (editing such a line does not force a customer; the list of exempt lines is read from the database, never trusted from the form, and a line id only counts if it belongs to that trip). Choosing a route defaults `distance` to `route.standard_km`; every saved distance is flagged estimated, including a hand-adjusted one. The rate-agreement selector was removed (`trips.rate_agreement_id` remains for old rows). `created_by` is intentionally excluded from `#[Fillable]` and set directly. The component validates with `Validator::make()` and `StoreTripRequest::buildRules($customerOptionalRows)`. A customer with charges cannot be deleted (checked in `Customers\Index::delete()`, since customers are soft-deleted).
 
 **`planned_start`/`actual_start`/`status` are not form fields** (owner request,
 2026-09-18): every trip is captured after it already happened, so asking for three
@@ -213,7 +200,7 @@ re-anchoring effects from ADR 0002 that nothing else in the codebase did yet:
 
 **The odometer estimate now includes trips (2026-11-28).** ADR 0002 point 3 (last reading **+** km of the trips since) had never been implemented: `trucks.current_odometer` only changed on truck creation and on a maintenance reading, so trips never moved it and preventive alerts could not become `PROXIMO`/`VENCIDO` by driving. `App\Services\Maintenance\OdometerEstimator` now computes it on read (never stored, so editing or deleting a trip corrects it; no schema change): anchor = latest maintenance odometer, dated by completion (or entry) date, otherwise `current_odometer` dated by the truck's `created_at`; plus the distance of completed trips dated **after** the anchor day. `current_odometer` therefore means *last real reading*, not today's estimate. `MaintenanceSchedule::status()`/`alertCounts()`, the Trucks screen and the schedules screen ("Km actual (est.)") use the estimator (`forTrucks()` is two queries for any number of trucks). `nextDueOdometer()` still falls back to `current_odometer` (the anchor) when a schedule has no `last_done_odometer`, so load each truck's last service. Nothing yet rejects a maintenance reading lower than an earlier one; such a typo would move the estimate backwards.
 
-**Trip capture (2026-11-28):** the form has **Guardar y agregar otro** (keeps date, truck and driver), lists what is already recorded for that truck and date, warns (without blocking) about the same route/truck/date, suggests the route's last non-zero price on new trips (`price_suggested`: replaced when the route changes, never over a typed price or while editing) and points out a ₡0 price. `routes.is_round_trip` is still informational only: a trip's distance is `standard_km` as entered (pending the owner's answer on whether it includes the return, and how a run carrying two billed loads is recorded).
+**Trip capture (2026-11-28):** the form has **Guardar y agregar otro** (keeps date, truck and driver), lists what is already recorded for that truck and date, and warns (without blocking) about the same route/truck/date, suggesting adding the charge to that trip instead. Choosing a charge's customer suggests what that customer was last charged on that route (`suggested` rows are replaced when the customer or route changes; a typed or saved amount never is). `routes.is_round_trip` is informational only: `standard_km` must already include the return.
 
 Covered by 111 tests total across the master-data screens' Policies/Requests/Livewire
 layers, plus 5 more for `OdometerService` itself
@@ -320,7 +307,7 @@ an environment that might be production is a real risk, not just a formality.
 
 ## Profitability by route and customer (2026-11-24)
 
-`Profitability\Index` (route `profitability.index`, sidebar "Rentabilidad" under Panel; read-only, every role) shows profit by route and by customer for a week, month or year, backed by `App\Services\Financial\ProfitabilityReport::breakdown()`. Unlike the per-trip formula of `docs/finance/financial-model.md` §J.7 (which only counts fuel/tolls/expenses *linked to a trip* plus allocated indirect), it splits each truck's **total** period cost — the same figure the dashboard uses — among that truck's completed trips by km share, because most fuel, maintenance and tires are not linked to trips and the §J.7 way would overstate every route's profit (see §J.8b). Costs of trucks with no trips in the period are reported as `unallocated_cost`, so `revenue − total_cost` always equals the dashboard's fleet net profit (`ProfitabilityReportTest` pins that). Trips with no rate agreement or invoice show under "Sin cliente asignado" instead of being dropped. `FinancialCalculator::routeProfitability()` / `customerProfitability()` (the §J.7/J.8 versions) remain, unused by any screen.
+`Profitability\Index` (route `profitability.index`, sidebar "Rentabilidad" under Panel; read-only, every role) shows profit by route and by customer for a week, month or year, backed by `App\Services\Financial\ProfitabilityReport::breakdown()`. Unlike the per-trip formula of `docs/finance/financial-model.md` §J.7 (which only counts fuel/tolls/expenses *linked to a trip* plus allocated indirect), it splits each truck's **total** period cost — the same figure the dashboard uses — among that truck's completed trips by km share, because most fuel, maintenance and tires are not linked to trips and the §J.7 way would overstate every route's profit (see §J.8b). Costs of trucks with no trips in the period are reported as `unallocated_cost`, so `revenue − total_cost` always equals the dashboard's fleet net profit (`ProfitabilityReportTest` pins that). By customer, each trip's cost is split among its charges' customers in proportion to what each pays (a customer counts once per trip; rounding remainder goes to the last share), so customers sharing a run show the same margin on it; km are not shown per customer. Charges with no customer show under "Sin cliente asignado". `FinancialCalculator::routeProfitability()` (§J.7/J.8) remains, unused by any screen.
 
 ## n8n integration (2026-11-23)
 

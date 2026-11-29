@@ -4,13 +4,11 @@ namespace Tests\Feature\Services\Financial;
 
 use App\Enums\MaintenanceType;
 use App\Enums\TripStatus;
-use App\Models\Customer;
 use App\Models\Driver;
 use App\Models\FuelRecord;
 use App\Models\FuelStation;
 use App\Models\Maintenance;
 use App\Models\MaintenanceProvider;
-use App\Models\RateAgreement;
 use App\Models\Route;
 use App\Models\Trip;
 use App\Models\Truck;
@@ -149,55 +147,5 @@ class FinancialCalculatorTest extends TestCase
 
         $this->assertSame(1, $result['trips']);
         $this->assertSame(40000.0, $result['revenue']);
-    }
-
-    public function test_customer_profitability_attributes_trips_via_their_rate_agreement(): void
-    {
-        $customer = Customer::factory()->create();
-        $otherCustomer = Customer::factory()->create();
-        $route = Route::factory()->create();
-        $truck = Truck::factory()->create();
-        $driver = Driver::factory()->create();
-
-        $agreement = RateAgreement::factory()->for($customer)->for($route)->create();
-        $otherAgreement = RateAgreement::factory()->for($otherCustomer)->for($route)->create();
-
-        Trip::factory()->for($truck)->for($driver)->for($route)->create([
-            'rate_agreement_id' => $agreement->id,
-            'status' => TripStatus::Completed,
-            'actual_end' => '2026-09-11 12:00:00',
-            'price' => 55000,
-        ]);
-        Trip::factory()->for($truck)->for($driver)->for($route)->create([
-            'rate_agreement_id' => $otherAgreement->id,
-            'status' => TripStatus::Completed,
-            'actual_end' => '2026-09-12 12:00:00',
-            'price' => 12345,
-        ]);
-
-        $result = app(FinancialCalculator::class)->customerProfitability($customer, $this->period());
-
-        $this->assertSame(1, $result['trips']);
-        $this->assertSame(55000.0, $result['revenue']);
-    }
-
-    public function test_customer_profitability_excludes_trips_with_no_rate_agreement_or_invoice(): void
-    {
-        $customer = Customer::factory()->create();
-        $route = Route::factory()->create();
-        $truck = Truck::factory()->create();
-        $driver = Driver::factory()->create();
-
-        Trip::factory()->for($truck)->for($driver)->for($route)->create([
-            'rate_agreement_id' => null,
-            'status' => TripStatus::Completed,
-            'actual_end' => '2026-09-11 12:00:00',
-            'price' => 999999,
-        ]);
-
-        $result = app(FinancialCalculator::class)->customerProfitability($customer, $this->period());
-
-        $this->assertSame(0, $result['trips']);
-        $this->assertSame(0.0, $result['revenue']);
     }
 }

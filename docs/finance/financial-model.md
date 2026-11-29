@@ -142,7 +142,9 @@ by truck t     : profit(t,P)                                       (J.6)
 ```
 cost_i            = TC(t,P) × (km_i / km(t,P))      # truck t's TOTAL cost in P, split by the trip's share of t's km
 by route r        : Σ_{i on r} (price_i − cost_i)
-by customer c     : Σ_{i of c} (price_i − cost_i)    # trips with no rate agreement/invoice -> 'no customer' row
+by customer c     : Σ_i Σ_{j charge of c on i} amount_j − cost_i × (amount_j / price_i)   # ADR 0005
+                    # a trip's cost is split among its customers by what each pays;
+                    # charges with no customer -> 'no customer' row; km are not split
 unallocated(P)    = Σ_t TC(t,P) − Σ_i cost_i         # cost of trucks with no trips in P
 Σ_i price_i − Σ_t TC(t,P)  = fleet net profit (J.9)  # the screen reconciles with the dashboard
 ```

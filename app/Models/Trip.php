@@ -119,6 +119,16 @@ class Trip extends Model
     }
 
     /**
+     * The billed jobs of this run; `price` is their sum (docs/decisions/0005).
+     *
+     * @return HasMany<TripCharge, $this>
+     */
+    public function charges(): HasMany
+    {
+        return $this->hasMany(TripCharge::class);
+    }
+
+    /**
      * @return HasOne<InvoiceTrip, $this>
      */
     public function invoiceTrip(): HasOne

@@ -7,7 +7,7 @@
 <section class="w-full">
     <div>
         <flux:heading size="xl" level="1">{{ __('Rentabilidad') }}</flux:heading>
-        <flux:subheading>{{ __('Cuánto deja cada ruta y cada cliente. El costo total de cada camión se reparte entre sus viajes según los km.') }}</flux:subheading>
+        <flux:subheading>{{ __('Cuánto deja cada ruta y cada cliente. El costo de cada camión se reparte entre sus viajes según los km, y el de cada viaje entre sus clientes según lo que paga cada uno.') }}</flux:subheading>
     </div>
 
     <div class="mt-6 flex flex-wrap items-center justify-between gap-3">
@@ -41,13 +41,14 @@
     </flux:text>
 
     <div class="mt-6 space-y-6">
-        <x-profit-table :title="__('Por ruta')" :name-label="__('Ruta')" :rows="$report['routes']" />
+        <x-profit-table :title="__('Por ruta principal')" :name-label="__('Ruta')" :rows="$report['routes']" />
 
         <x-profit-table
             :title="__('Por cliente')"
             :name-label="__('Cliente')"
             :rows="$report['customers']"
-            :note="__('Un viaje se asigna a un cliente por su acuerdo de tarifa o por la factura en que se cobró. Si no tiene ninguno, queda en «Sin cliente asignado».')"
+            :show-km="false"
+            :note="__('Sale de los cobros de cada viaje. Los clientes que comparten un recorrido muestran el mismo margen en ese viaje. «Sin cliente asignado» son cobros anotados antes de que el cliente fuera obligatorio.')"
         />
     </div>
 </section>

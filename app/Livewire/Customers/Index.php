@@ -4,6 +4,7 @@ namespace App\Livewire\Customers;
 
 use App\Http\Requests\StoreCustomerRequest;
 use App\Models\Customer;
+use App\Models\TripCharge;
 use Flux\Flux;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Livewire\Attributes\Computed;
@@ -99,6 +100,14 @@ class Index extends Component
     public function delete(Customer $customer): void
     {
         $this->authorize('delete', $customer);
+
+        // Customers are soft-deleted, so the database's own restriction never
+        // fires: check here that no trip charge still bills this one.
+        if (TripCharge::query()->where('customer_id', $customer->id)->exists()) {
+            Flux::toast(variant: 'danger', text: __('No se puede eliminar: este cliente tiene cobros en viajes.'));
+
+            return;
+        }
 
         $customer->delete();
 

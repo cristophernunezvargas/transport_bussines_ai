@@ -4,7 +4,6 @@ namespace App\Services\Financial;
 
 use App\Enums\MaintenanceType;
 use App\Enums\TripStatus;
-use App\Models\Customer;
 use App\Models\Maintenance;
 use App\Models\Route;
 use App\Models\Trip;
@@ -145,25 +144,6 @@ class FinancialCalculator
     }
 
     /**
-     * A trip belongs to a customer via its rate agreement if it has one,
-     * otherwise via the invoice it was billed on. A trip with neither is not
-     * yet attributable to any customer and is excluded, not guessed.
-     *
-     * @return GroupProfitability
-     */
-    public function customerProfitability(Customer $customer, Period $period): array
-    {
-        $trips = Trip::query()
-            ->where('status', TripStatus::Completed)
-            ->whereBetween('actual_end', [$period->start->copy()->startOfDay(), $period->end->copy()->endOfDay()])
-            ->with(['rateAgreement', 'invoiceTrip.invoice'])
-            ->get()
-            ->filter(fn (Trip $trip) => $this->resolveTripCustomerId($trip) === $customer->id);
-
-        return $this->summarizeTrips($trips);
-    }
-
-    /**
      * One row per truck. A plain list rather than a `Collection` — the
      * array-shape-in-collection generic doesn't type-check cleanly under
      * Larastan, and a list is all a dashboard/report consumer needs here.
@@ -299,15 +279,6 @@ class FinancialCalculator
             ->where('status', TripStatus::Completed)
             ->whereBetween('actual_end', [$period->start->copy()->startOfDay(), $period->end->copy()->endOfDay()])
             ->get();
-    }
-
-    public function resolveTripCustomerId(Trip $trip): ?int
-    {
-        if ($trip->rateAgreement !== null) {
-            return $trip->rateAgreement->customer_id;
-        }
-
-        return $trip->invoiceTrip?->invoice?->customer_id;
     }
 
     /**

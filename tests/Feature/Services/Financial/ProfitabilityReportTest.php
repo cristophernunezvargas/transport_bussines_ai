@@ -6,7 +6,6 @@ use App\Enums\TripStatus;
 use App\Models\Customer;
 use App\Models\FuelRecord;
 use App\Models\FuelStation;
-use App\Models\RateAgreement;
 use App\Models\Route;
 use App\Models\Trip;
 use App\Models\Truck;
@@ -38,12 +37,11 @@ class ProfitabilityReportTest extends TestCase
         ]);
     }
 
-    private function trip(Truck $truck, Route $route, float $km, float $price, ?RateAgreement $agreement = null): Trip
+    private function trip(Truck $truck, Route $route, float $km, float $price): Trip
     {
         return Trip::factory()->create([
             'truck_id' => $truck->id,
             'route_id' => $route->id,
-            'rate_agreement_id' => $agreement?->id,
             'status' => TripStatus::Completed,
             'actual_end' => '2026-09-12',
             'distance' => $km,
@@ -84,29 +82,71 @@ class ProfitabilityReportTest extends TestCase
         $this->assertSame($fleet['total_cost'], $report['total_cost']);
     }
 
-    public function test_trips_are_attributed_to_customers_and_unattributed_ones_are_not_dropped(): void
+    private function charge(Trip $trip, ?Customer $customer, float $amount): void
+    {
+        $trip->charges()->create(['customer_id' => $customer?->id, 'amount' => $amount]);
+    }
+
+    public function test_one_trips_cost_is_split_among_its_customers_by_what_each_pays(): void
     {
         $truck = Truck::factory()->create();
         $route = Route::factory()->create();
-        $customer = Customer::factory()->create(['name' => 'Bananera del Sur']);
-        $agreement = RateAgreement::factory()->create(['customer_id' => $customer->id, 'route_id' => $route->id]);
+        $first = Customer::factory()->create(['name' => 'Cliente A']);
+        $second = Customer::factory()->create(['name' => 'Cliente B']);
 
-        $this->fuel($truck, 20000);
-        $this->trip($truck, $route, 100, 90000, $agreement);
-        $this->trip($truck, $route, 100, 60000);
+        $this->fuel($truck, 60000);
+        $trip = $this->trip($truck, $route, 100, 150000);
+        $this->charge($trip, $first, 80000);
+        $this->charge($trip, $second, 25000);
+        $this->charge($trip, $first, 45000); // same customer, second job
 
-        $customers = app(ProfitabilityReport::class)->breakdown($this->period)['customers'];
+        $report = app(ProfitabilityReport::class)->breakdown($this->period);
+        $customers = collect($report['customers'])->keyBy('key');
 
-        $named = collect($customers)->firstWhere('key', $customer->id);
-        $this->assertSame('Bananera del Sur', $named['name']);
-        $this->assertSame(90000.0, $named['revenue']);
-        $this->assertSame(10000.0, $named['cost']);
-        $this->assertSame(80000.0, $named['profit']);
-        $this->assertSame(88.89, $named['margin_pct']);
+        $this->assertSame(125000.0, $customers[$first->id]['revenue']);
+        $this->assertSame(50000.0, $customers[$first->id]['cost']);
+        $this->assertSame(1, $customers[$first->id]['trips']);
+        $this->assertSame(25000.0, $customers[$second->id]['revenue']);
+        $this->assertSame(10000.0, $customers[$second->id]['cost']);
+        // Customers sharing a run share its margin, and the parts add up.
+        $this->assertSame($customers[$first->id]['margin_pct'], $customers[$second->id]['margin_pct']);
+        $this->assertEqualsWithDelta($report['allocated_cost'], array_sum(array_column($report['customers'], 'cost')), 0.001);
+        $this->assertEqualsWithDelta($report['revenue'], array_sum(array_column($report['customers'], 'revenue')), 0.001);
+    }
 
-        $none = collect($customers)->firstWhere('key', null);
+    public function test_rounding_never_loses_cents_between_customers(): void
+    {
+        $truck = Truck::factory()->create();
+        $trip = $this->trip($truck, Route::factory()->create(), 100, 30000);
+        $this->fuel($truck, 100);
+
+        foreach (Customer::factory()->count(3)->create() as $customer) {
+            $this->charge($trip, $customer, 10000);
+        }
+
+        $costs = array_column(app(ProfitabilityReport::class)->breakdown($this->period)['customers'], 'cost');
+
+        $this->assertSame(100.0, round(array_sum($costs), 2));
+    }
+
+    public function test_charges_without_a_customer_are_not_dropped_and_deleted_customers_keep_their_name(): void
+    {
+        $truck = Truck::factory()->create();
+        $route = Route::factory()->create();
+        $gone = Customer::factory()->create(['name' => 'Bananera del Sur']);
+
+        $this->charge($this->trip($truck, $route, 100, 90000), $gone, 90000);
+        $this->charge($this->trip($truck, $route, 100, 60000), null, 60000);
+        $this->trip($truck, $route, 100, 5000); // recorded with no charge rows at all
+        $gone->delete();
+
+        $customers = collect(app(ProfitabilityReport::class)->breakdown($this->period)['customers']);
+
+        $this->assertSame('Bananera del Sur', $customers->firstWhere('key', $gone->id)['name']);
+        $none = $customers->firstWhere('key', null);
         $this->assertSame('Sin cliente asignado', $none['name']);
-        $this->assertSame(60000.0, $none['revenue']);
+        $this->assertSame(65000.0, $none['revenue']);
+        $this->assertSame(2, $none['trips']);
     }
 
     public function test_trips_outside_the_period_and_not_completed_are_ignored(): void
