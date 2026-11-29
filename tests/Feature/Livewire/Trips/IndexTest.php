@@ -140,14 +140,14 @@ class IndexTest extends TestCase
 
         Livewire::test(Index::class)
             ->call('edit', $trip)
-            ->assertSet('charges.0.amount', 40000.0)
+            ->assertSet('charges.0.amount', 45200.0) // a 40,000 income, VAT added back
             ->set('charges.0.customer_id', (string) Customer::factory()->create()->id)
             ->set('charges.0.amount', 55000)
             ->call('save')
             ->assertHasNoErrors();
 
         $trip->refresh();
-        $this->assertSame('55000.00', $trip->price);
+        $this->assertSame('48672.57', $trip->price);
         $this->assertSame($originalActualEnd, $trip->actual_end->toDateString());
     }
 

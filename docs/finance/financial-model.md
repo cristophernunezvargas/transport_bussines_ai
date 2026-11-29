@@ -137,6 +137,8 @@ by customer c  : Σ_{i of c} (price_i − DC_i) − Σ_{i of c} allocated_IC(i)
 by truck t     : profit(t,P)                                       (J.6)
 ```
 
+> **Income is without VAT** (ADR 0006): `price_i = Σ_j (amount_j − IVA_j)` over the trip's charges.
+
 ### J.8b Profitability by route / customer, full-cost view (screen "Rentabilidad")
 
 ```

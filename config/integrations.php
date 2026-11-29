@@ -4,6 +4,20 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Electronic invoices
+    |--------------------------------------------------------------------------
+    |
+    | The company's own tax id. When set, "Importar facturas" refuses invoices
+    | issued by anyone else, so a supplier's invoice can't be loaded as income.
+    |
+    */
+
+    'invoices' => [
+        'issuer_tax_id' => env('INVOICE_ISSUER_TAX_ID'),
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | n8n
     |--------------------------------------------------------------------------
     |

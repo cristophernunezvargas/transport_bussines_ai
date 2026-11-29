@@ -7,7 +7,8 @@ Sistema de gestión para una empresa de transporte de carga. Existe para respond
 ## Qué hace
 
 - **Costo real por camión, viaje, ruta y cliente**: combustible, mantenimiento, llantas, gastos y costos fijos del camión, más una parte de los costos generales (salarios, cargas sociales, horas de conductores) repartida según los días trabajados.
-- **Rentabilidad**: ingresos, costo, utilidad y margen; costo e ingreso por km.
+- **Rentabilidad**: ingresos **sin IVA**, costo, utilidad y margen; por camión, ruta y cliente; costo e ingreso por km.
+- **Viajes con varios cobros** e **importación de facturas electrónicas** (XML) para no capturarlos dos veces.
 - **Mantenimiento**: programas preventivos con estado calculado (`AL_DIA`, `PROXIMO`, `VENCIDO`), historial de servicios, talleres y odómetro.
 - **Disponibilidad y utilización** de la flota.
 - **Dashboard** con resumen semanal (jueves a miércoles), mensual y anual, y alertas de mantenimiento. Los resúmenes semanal y mensual se pueden **descargar en PDF**.
@@ -17,7 +18,7 @@ Los km son un **estimado** (por defecto la distancia estándar de la ruta) mient
 
 ### Lo que no hace
 
-- **No emite facturas ni registra pagos.** Las facturas se emiten en un sistema externo. Las tablas de facturación existen en el esquema para una futura importación, pero esta aplicación nunca crea ni edita facturas.
+- **No emite facturas ni registra pagos.** Las facturas se emiten en un sistema externo; esta aplicación solo las lee para crear viajes y cobros, y nunca las crea ni las edita. Conviene definir `INVOICE_ISSUER_TAX_ID` (cédula de la empresa, solo dígitos) en el `.env` para rechazar facturas de proveedores. Los XML reales no se guardan en el repositorio.
 - No calcula depreciación ni costo de capital, ni hace seguimiento GPS.
 
 ## Stack

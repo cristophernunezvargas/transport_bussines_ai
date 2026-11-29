@@ -171,12 +171,30 @@ class Index extends Component
     }
 
     /**
-     * What the trip bills in total — becomes `trips.price` on save.
+     * What the trip bills in total, VAT included — what the person types.
      */
     #[Computed]
     public function chargesTotal(): float
     {
         return round(array_sum(array_map(fn (array $row) => (float) $row['amount'], $this->charges)), 2);
+    }
+
+    /**
+     * The VAT inside that total. An imported line keeps its invoice's VAT
+     * while its amount is unchanged; any other amount carries the flat 13%.
+     */
+    #[Computed]
+    public function chargesVat(): float
+    {
+        $stored = $this->editingId === null ? collect() : TripCharge::query()
+            ->where('trip_id', $this->editingId)
+            ->get()
+            ->keyBy('id');
+
+        return round(array_sum(array_map(
+            fn (array $row) => $this->vatFor($stored->get($row['id'] ?? 0), (float) $row['amount']),
+            $this->charges,
+        )), 2);
     }
 
     /**
@@ -269,9 +287,10 @@ class Index extends Component
             ->map(fn (TripCharge $charge) => $this->chargeRow($charge->id, (string) $charge->customer_id, (float) $charge->amount, $charge->description))
             ->all());
 
-        // A trip with no charge rows yet still shows its price as one line.
+        // A trip with no charge rows yet shows its income as one line, with
+        // the VAT added back since amounts are typed VAT included.
         if ($this->charges === []) {
-            $this->charges = [$this->chargeRow(amount: $trip->price !== null ? (float) $trip->price : null)];
+            $this->charges = [$this->chargeRow(amount: $trip->price !== null ? round((float) $trip->price * (1 + TripCharge::VAT_RATE), 2) : null)];
         }
 
         Flux::modal('trip-form')->show();
@@ -307,7 +326,7 @@ class Index extends Component
 
         $this->reset(['route_id', 'distance']);
         $this->charges = [$this->chargeRow()];
-        unset($this->sameDayTrips, $this->isPossibleDuplicate, $this->chargesTotal);
+        unset($this->sameDayTrips, $this->isPossibleDuplicate, $this->chargesTotal, $this->chargesVat);
 
         Flux::toast(variant: 'success', text: __('Viaje guardado. Agrega el siguiente.'));
     }
@@ -417,7 +436,17 @@ class Index extends Component
 
         $lines = array_values($validated['charges']);
         unset($validated['charges']);
-        $validated['price'] = round(array_sum(array_map(fn (array $line) => (float) $line['amount'], $lines)), 2);
+        $existing = $trip ? $trip->charges()->get()->keyBy('id') : collect();
+
+        $lines = array_map(fn (int $index) => [
+            'customer_id' => $lines[$index]['customer_id'],
+            'amount' => $lines[$index]['amount'],
+            'description' => $lines[$index]['description'],
+            'tax' => $this->vatFor($existing->get($this->charges[$index]['id'] ?? 0), (float) $lines[$index]['amount']),
+        ], array_keys($lines));
+
+        // The trip's income is what is billed without VAT.
+        $validated['price'] = round(array_sum(array_map(fn (array $line) => (float) $line['amount'] - $line['tax'], $lines)), 2);
 
         $trip = DB::transaction(function () use ($trip, $validated, $lines): Trip {
             if ($trip) {
@@ -464,11 +493,20 @@ class Index extends Component
         return array_keys(array_filter($this->charges, fn (array $row) => in_array($row['id'], $withoutCustomer, true)));
     }
 
+    private function vatFor(?TripCharge $stored, float $amount): float
+    {
+        if ($stored !== null && abs((float) $stored->amount - $amount) < 0.005) {
+            return (float) $stored->tax;
+        }
+
+        return TripCharge::vatIncludedIn($amount);
+    }
+
     /**
      * Make the trip's charges match the form's lines. A line's id only
      * counts if it belongs to this trip.
      *
-     * @param  list<array{customer_id: int|string|null, amount: int|float|string, description: string|null}>  $lines
+     * @param  list<array{customer_id: int|string|null, amount: int|float|string, description: string|null, tax: float}>  $lines
      */
     private function syncCharges(Trip $trip, array $lines): void
     {

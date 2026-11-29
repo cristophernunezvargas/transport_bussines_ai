@@ -86,7 +86,9 @@ class CaptureTest extends TestCase
             ->assertHasNoErrors();
 
         $trip = Trip::query()->sole();
-        $this->assertSame('150000.00', $trip->price);
+        // Billed 150,000 with VAT; the income is each line without its 13%.
+        $this->assertSame('132743.36', $trip->price);
+        $this->assertSame('17256.64', number_format((float) $trip->charges()->sum('tax'), 2, '.', ''));
         $this->assertSame('38.70', $trip->distance); // km counted once
         $this->assertSame(['80000.00', '25000.00', '45000.00'], $trip->charges()->orderBy('id')->pluck('amount')->all());
         $this->assertSame('escuelas', $trip->charges()->orderBy('id')->value('description'));
@@ -132,7 +134,7 @@ class CaptureTest extends TestCase
             ->call('save')
             ->assertHasNoErrors();
 
-        $this->assertSame('55000.00', $trip->fresh()->price);
+        $this->assertSame('48672.57', $trip->fresh()->price);
         $this->assertSame('52000.00', $kept->fresh()->amount);
         $this->assertModelMissing($removed);
         $this->assertSame(2, $trip->charges()->count());

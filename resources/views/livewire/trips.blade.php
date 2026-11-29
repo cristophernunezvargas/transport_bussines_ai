@@ -29,7 +29,7 @@
                 <flux:table.column>{{ __('Clientes') }}</flux:table.column>
                 <flux:table.column>{{ __('Fecha') }}</flux:table.column>
                 <flux:table.column align="end">{{ __('Distancia') }}</flux:table.column>
-                <flux:table.column align="end">{{ __('Cobrado') }}</flux:table.column>
+                <flux:table.column align="end">{{ __('Cobrado (con IVA)') }}</flux:table.column>
                 <flux:table.column></flux:table.column>
             </flux:table.columns>
 
@@ -50,7 +50,7 @@
                             @endif
                         </flux:table.cell>
                         <flux:table.cell align="end">
-                            ₡{{ number_format((float) $trip->price, 2) }}
+                            ₡{{ number_format($trip->charges->isEmpty() ? (float) $trip->price : (float) $trip->charges->sum('amount'), 2) }}
                             @if ($trip->charges->count() > 1)
                                 <div class="text-xs text-zinc-500">{{ __(':count cobros', ['count' => $trip->charges->count()]) }}</div>
                             @endif
@@ -133,7 +133,7 @@
                         </flux:select>
 
                         <flux:field>
-                            <flux:label>{{ __('Monto (₡)') }}</flux:label>
+                            <flux:label>{{ __('Monto con IVA (₡)') }}</flux:label>
                             <flux:input wire:model.live.blur="charges.{{ $index }}.amount" type="number" step="0.01" />
                             <flux:error name="charges.{{ $index }}.amount" />
                             @if ($row['suggested'] && $row['suggested_from'])
@@ -153,10 +153,15 @@
 
                 <div class="flex flex-wrap items-center justify-between gap-3">
                     <flux:button type="button" size="sm" variant="outline" icon="plus" wire:click="addCharge">{{ __('Agregar cobro') }}</flux:button>
-                    <p class="text-zinc-600 dark:text-zinc-300">
-                        {{ __('Total del viaje') }}
-                        <span class="ms-2 font-display text-2xl font-semibold tabular-nums text-zinc-900 dark:text-white">₡{{ number_format($this->chargesTotal, 0) }}</span>
-                    </p>
+                    <div class="text-end">
+                        <p class="text-zinc-600 dark:text-zinc-300">
+                            {{ __('Total con IVA') }}
+                            <span class="ms-2 font-display text-2xl font-semibold tabular-nums text-zinc-900 dark:text-white">₡{{ number_format($this->chargesTotal, 0) }}</span>
+                        </p>
+                        <p class="text-sm text-zinc-500">
+                            {{ __('Ingreso sin IVA: ₡:net · IVA: ₡:vat', ['net' => number_format($this->chargesTotal - $this->chargesVat, 0), 'vat' => number_format($this->chargesVat, 0)]) }}
+                        </p>
+                    </div>
                 </div>
             </fieldset>
 
@@ -173,7 +178,7 @@
                         @foreach ($this->sameDayTrips as $recorded)
                             <li wire:key="same-day-{{ $recorded->id }}" class="flex justify-between gap-3 text-sm text-zinc-600 dark:text-zinc-300">
                                 <span>{{ $recorded->route->name }} — {{ $recorded->charges->map(fn ($charge) => $charge->customer?->name)->filter()->unique()->join(', ') ?: __('Sin cliente') }}</span>
-                                <span class="tabular-nums">₡{{ number_format((float) $recorded->price, 0) }}</span>
+                                <span class="tabular-nums">₡{{ number_format($recorded->charges->isEmpty() ? (float) $recorded->price : (float) $recorded->charges->sum('amount'), 0) }}</span>
                             </li>
                         @endforeach
                     </ul>

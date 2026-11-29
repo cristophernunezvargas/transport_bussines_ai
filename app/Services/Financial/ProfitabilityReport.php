@@ -119,7 +119,7 @@ class ProfitabilityReport
 
         foreach ($trip->charges as $charge) {
             $key = $charge->customer_id ?? 'none';
-            $amounts[$key] = ($amounts[$key] ?? 0.0) + (float) $charge->amount;
+            $amounts[$key] = ($amounts[$key] ?? 0.0) + $charge->netAmount();
         }
 
         if ($amounts === []) {

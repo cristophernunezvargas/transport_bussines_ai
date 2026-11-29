@@ -36,6 +36,11 @@
                     <flux:sidebar.item icon="flag" :href="route('trips.index')" :current="request()->routeIs('trips.index')" wire:navigate>
                         {{ __('Viajes') }}
                     </flux:sidebar.item>
+                    @if (auth()->user()->role?->canManage())
+                        <flux:sidebar.item icon="arrow-up-tray" :href="route('invoices.import')" :current="request()->routeIs('invoices.import')" wire:navigate>
+                            {{ __('Importar facturas') }}
+                        </flux:sidebar.item>
+                    @endif
                 </flux:sidebar.group>
 
                 <flux:sidebar.group :heading="__('Mantenimiento')" class="grid">

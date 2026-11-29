@@ -191,13 +191,15 @@ ADR 0002), `typical_toll_cost?` (money), `is_round_trip` (bool).
 ### trips `*`
 `truck_id*`, `driver_id*`, `route_id*`, `rate_agreement_id?`, `planned_start?`,
 `actual_start?`, `actual_end?`, `distance*` (km, defaults to `route.standard_km`),
-`distance_estimated*` (bool), `price*` (money; the sum of the trip's charges, ADR 0005), `status`
+`distance_estimated*` (bool), `price*` (money; income without VAT, from the trip's charges, ADR 0005/0006), `status`
 (planned/dispatched/in_transit/completed/cancelled), `created_by`.
 
 ### trip_charges `*` *(new, ADR 0005)*
 `trip_id*` (cascade), `customer_id?` (required by the form; null only for charges of trips
-recorded before charges existed), `amount*` (money), `description?`. One trip, one or more
-charges; one customer may have several on the same trip.
+recorded before charges existed), `amount*` (money, billed with VAT), `tax*` (the VAT inside it),
+`description?`, `invoice_key?`, `invoice_number?`, `invoice_line?`, `invoice_part?` (unique
+key+line+part, ADR 0006). One trip, one or more charges; one customer may have several on the same
+trip.
 
 ### fuel_records `*`
 `truck_id*`, `trip_id?`, `fuel_station_id*`, `occurred_at*`, `liters*` (rate),
