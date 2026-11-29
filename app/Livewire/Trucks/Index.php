@@ -7,6 +7,7 @@ use App\Enums\ActiveStatus;
 use App\Enums\VehicleType;
 use App\Http\Requests\StoreTruckRequest;
 use App\Models\Truck;
+use App\Services\Maintenance\OdometerEstimator;
 use Flux\Flux;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Livewire\Attributes\Computed;
@@ -14,6 +15,9 @@ use Livewire\Attributes\Title;
 use Livewire\Component;
 use Livewire\WithPagination;
 
+/**
+ * @property-read LengthAwarePaginator<int, Truck> $trucks
+ */
 #[Title('Camiones')]
 class Index extends Component
 {
@@ -74,6 +78,17 @@ class Index extends Component
             })
             ->orderBy('plate')
             ->paginate(10);
+    }
+
+    /**
+     * Estimated odometer today of the trucks on this page, keyed by truck id.
+     *
+     * @return array<int, float>
+     */
+    #[Computed]
+    public function odometers(): array
+    {
+        return app(OdometerEstimator::class)->forTrucks($this->trucks->items());
     }
 
     /**

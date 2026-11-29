@@ -75,8 +75,8 @@
             </flux:heading>
 
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <flux:input wire:model="actual_end" :label="__('Fecha de realización')" type="date" class="sm:col-span-2" required />
-                <flux:select wire:model="truck_id" :label="__('Camión')" required>
+                <flux:input wire:model.live="actual_end" :label="__('Fecha de realización')" type="date" class="sm:col-span-2" required />
+                <flux:select wire:model.live="truck_id" :label="__('Camión')" required>
                     <flux:select.option value="">{{ __('Seleccione un camión') }}</flux:select.option>
                     @foreach ($this->truckOptions as $id => $plate)
                         <flux:select.option :value="$id">{{ $plate }}</flux:select.option>
@@ -113,8 +113,40 @@
                     @endif
                 </flux:field>
 
-                <flux:input wire:model="price" :label="__('Precio (₡)')" type="number" step="0.01" required />
+                <flux:field>
+                    <flux:input wire:model.live.blur="price" :label="__('Precio (₡)')" type="number" step="0.01" required />
+                    @if ($price_suggested && $price_suggested_from)
+                        <flux:text size="sm" class="text-amber-600 dark:text-amber-400">
+                            {{ __('Último precio de esta ruta (:date). Revísalo.', ['date' => $price_suggested_from]) }}
+                        </flux:text>
+                    @endif
+                    @if ($price !== null && (float) $price === 0.0)
+                        <flux:text size="sm" class="font-medium text-brick">
+                            {{ __('El precio es ₡0: este viaje no sumará ingresos.') }}
+                        </flux:text>
+                    @endif
+                </flux:field>
             </div>
+
+            @if ($this->isPossibleDuplicate)
+                <flux:callout icon="exclamation-triangle" color="red">
+                    {{ __('Ya hay un viaje de esta ruta para este camión en esta fecha. Guárdalo solo si de verdad se hizo dos veces.') }}
+                </flux:callout>
+            @endif
+
+            @if ($this->sameDayTrips->isNotEmpty())
+                <div class="rounded-lg border border-zinc-200 p-3 dark:border-white/10">
+                    <flux:text size="sm" class="font-medium">{{ __('Ya anotados para este camión en esta fecha') }}</flux:text>
+                    <ul class="mt-1 space-y-0.5">
+                        @foreach ($this->sameDayTrips as $recorded)
+                            <li wire:key="same-day-{{ $recorded->id }}" class="flex justify-between gap-3 text-sm text-zinc-600 dark:text-zinc-300">
+                                <span>{{ $recorded->route->name }}</span>
+                                <span class="tabular-nums">₡{{ number_format((float) $recorded->price, 0) }}</span>
+                            </li>
+                        @endforeach
+                    </ul>
+                </div>
+            @endif
 
             @if ($rate_agreement_id === '')
                 <flux:callout icon="information-circle" color="blue">
@@ -122,10 +154,13 @@
                 </flux:callout>
             @endif
 
-            <div class="flex justify-end gap-3">
+            <div class="flex flex-wrap justify-end gap-3">
                 <flux:modal.close>
                     <flux:button variant="ghost">{{ __('Cancelar') }}</flux:button>
                 </flux:modal.close>
+                @unless ($editingId)
+                    <flux:button type="button" variant="filled" wire:click="saveAndAddAnother">{{ __('Guardar y agregar otro') }}</flux:button>
+                @endunless
                 <flux:button type="submit" variant="primary">{{ __('Guardar') }}</flux:button>
             </div>
         </form>

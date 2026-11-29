@@ -6,6 +6,7 @@ use App\Enums\MaintenanceIntervalType;
 use App\Http\Requests\StoreMaintenanceScheduleRequest;
 use App\Models\MaintenanceSchedule;
 use App\Models\Truck;
+use App\Services\Maintenance\OdometerEstimator;
 use Flux\Flux;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Livewire\Attributes\Computed;
@@ -13,6 +14,9 @@ use Livewire\Attributes\Title;
 use Livewire\Component;
 use Livewire\WithPagination;
 
+/**
+ * @property-read LengthAwarePaginator<int, MaintenanceSchedule> $schedules
+ */
 #[Title('Mantenimientos preventivos')]
 class Index extends Component
 {
@@ -65,6 +69,19 @@ class Index extends Component
             })
             ->orderBy('truck_id')
             ->paginate(10);
+    }
+
+    /**
+     * Estimated odometer today of the trucks on this page, keyed by truck id.
+     *
+     * @return array<int, float>
+     */
+    #[Computed]
+    public function odometers(): array
+    {
+        $trucks = collect($this->schedules->items())->map(fn (MaintenanceSchedule $schedule) => $schedule->truck)->filter();
+
+        return app(OdometerEstimator::class)->forTrucks($trucks);
     }
 
     /**

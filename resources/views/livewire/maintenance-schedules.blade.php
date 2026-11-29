@@ -26,6 +26,7 @@
                 <flux:table.column>{{ __('Camión') }}</flux:table.column>
                 <flux:table.column>{{ __('Tarea') }}</flux:table.column>
                 <flux:table.column align="end">{{ __('Cada') }}</flux:table.column>
+                <flux:table.column align="end">{{ __('Km actual (est.)') }}</flux:table.column>
                 <flux:table.column align="end">{{ __('Próximo (km est.)') }}</flux:table.column>
                 <flux:table.column>{{ __('Estado') }}</flux:table.column>
                 <flux:table.column></flux:table.column>
@@ -45,10 +46,13 @@
                             {{ $schedule->interval_value !== null ? number_format((float) $schedule->interval_value, 0).' '.$schedule->interval_type->label() : '—' }}
                         </flux:table.cell>
                         <flux:table.cell align="end">
+                            {{ isset($this->odometers[$schedule->truck_id]) ? number_format($this->odometers[$schedule->truck_id], 0).' km' : '—' }}
+                        </flux:table.cell>
+                        <flux:table.cell align="end">
                             {{ $schedule->nextDueOdometer() !== null ? number_format($schedule->nextDueOdometer(), 0).' km' : '—' }}
                         </flux:table.cell>
                         <flux:table.cell>
-                            @php $status = $schedule->status(); @endphp
+                            @php $status = $schedule->status($this->odometers[$schedule->truck_id] ?? null); @endphp
                             <flux:badge size="sm" :color="match ($status) {
                                 'VENCIDO' => 'red',
                                 'PROXIMO' => 'amber',
@@ -70,7 +74,7 @@
                     </flux:table.row>
                 @empty
                     <flux:table.row>
-                        <flux:table.cell colspan="6" class="text-center text-zinc-500">
+                        <flux:table.cell colspan="7" class="text-center text-zinc-500">
                             {{ __('No hay programas de mantenimiento registrados todavía.') }}
                         </flux:table.cell>
                     </flux:table.row>

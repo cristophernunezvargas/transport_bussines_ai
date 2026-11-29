@@ -11,12 +11,16 @@ use App\Models\Trip;
 use App\Models\Truck;
 use Flux\Flux;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Validator;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Title;
 use Livewire\Component;
 use Livewire\WithPagination;
 
+/**
+ * @property-read Collection<int, Trip> $sameDayTrips
+ */
 #[Title('Viajes')]
 class Index extends Component
 {
@@ -39,6 +43,16 @@ class Index extends Component
     public bool $distance_estimated = true;
 
     public ?float $price = null;
+
+    /**
+     * True while the price was filled in for the person (the route's last
+     * price, or a rate agreement), so choosing another route may replace it.
+     * A typed price is never overwritten.
+     */
+    public bool $price_suggested = false;
+
+    /** Date of the trip the suggested price comes from, for the hint. */
+    public ?string $price_suggested_from = null;
 
     /**
      * "Fecha de realización" — the trip's completion date. Defaults to
@@ -133,6 +147,39 @@ class Index extends Component
     }
 
     /**
+     * What is already recorded for the chosen truck on the chosen date: shown
+     * in the form so a week can be captured without losing track, and the
+     * basis of the duplicate warning.
+     *
+     * @return Collection<int, Trip>
+     */
+    #[Computed]
+    public function sameDayTrips(): Collection
+    {
+        if ($this->truck_id === '' || ! $this->actual_end) {
+            return new Collection;
+        }
+
+        return Trip::query()
+            ->with('route')
+            ->where('truck_id', $this->truck_id)
+            ->whereDate('actual_end', $this->actual_end)
+            ->when($this->editingId, fn ($query) => $query->whereKeyNot($this->editingId))
+            ->orderBy('id')
+            ->get();
+    }
+
+    /**
+     * Same truck, route and date already recorded. Only a warning: two real
+     * runs of one route on a day are possible.
+     */
+    #[Computed]
+    public function isPossibleDuplicate(): bool
+    {
+        return $this->route_id !== '' && $this->sameDayTrips->contains('route_id', (int) $this->route_id);
+    }
+
+    /**
      * Selecting a route defaults the trip's distance to its standard_km
      * (docs/decisions/0002) and clears any rate agreement tied to the
      * previous route.
@@ -147,6 +194,14 @@ class Index extends Component
             $this->distance = (float) $route->standard_km;
             $this->distance_estimated = true;
         }
+
+        $this->suggestPrice();
+    }
+
+    public function updatedPrice(): void
+    {
+        $this->price_suggested = false;
+        $this->price_suggested_from = null;
     }
 
     /**
@@ -168,6 +223,8 @@ class Index extends Component
 
         if ($agreement !== null) {
             $this->price = (float) $agreement->price;
+            $this->price_suggested = true;
+            $this->price_suggested_from = null;
         }
     }
 
@@ -198,14 +255,73 @@ class Index extends Component
         $this->distance_estimated = $trip->distance_estimated;
         $this->price = $trip->price !== null ? (float) $trip->price : null;
         $this->actual_end = $trip->actual_end?->toDateString();
+        $this->price_suggested = false;
+        $this->price_suggested_from = null;
 
         Flux::modal('trip-form')->show();
     }
 
     /**
-     * Persist the trip being created or edited.
+     * Save the trip and close the form.
      */
     public function save(): void
+    {
+        $trip = $this->persist();
+
+        Flux::modal('trip-form')->close();
+        $this->resetForm();
+
+        Flux::toast(variant: 'success', text: $trip->wasRecentlyCreated ? __('Viaje creado.') : __('Viaje actualizado.'));
+    }
+
+    /**
+     * Save a new trip and keep the form open for the next one, keeping the
+     * date, truck and driver — capturing a week no longer means re-picking
+     * everything (and silently falling back to today's date) each time.
+     */
+    public function saveAndAddAnother(): void
+    {
+        if ($this->editingId !== null) {
+            $this->save();
+
+            return;
+        }
+
+        $this->persist();
+
+        $this->reset(['route_id', 'rate_agreement_id', 'distance', 'price', 'price_suggested', 'price_suggested_from']);
+        $this->distance_estimated = true;
+        unset($this->sameDayTrips, $this->isPossibleDuplicate);
+
+        Flux::toast(variant: 'success', text: __('Viaje guardado. Agrega el siguiente.'));
+    }
+
+    /**
+     * Fill the price with what this route was last charged, on a new trip and
+     * only while the person has not typed one.
+     */
+    private function suggestPrice(): void
+    {
+        if ($this->editingId !== null || ($this->price !== null && ! $this->price_suggested)) {
+            return;
+        }
+
+        $last = $this->route_id === '' ? null : Trip::query()
+            ->where('route_id', $this->route_id)
+            ->where('price', '>', 0)
+            ->orderByDesc('actual_end')
+            ->orderByDesc('id')
+            ->first();
+
+        $this->price = $last !== null ? (float) $last->price : null;
+        $this->price_suggested = $last !== null;
+        $this->price_suggested_from = $last?->actual_end?->format('d/m/Y');
+    }
+
+    /**
+     * Validate, authorize and persist the trip being created or edited.
+     */
+    private function persist(): Trip
     {
         $trip = $this->editingId ? Trip::findOrFail($this->editingId) : null;
 
@@ -240,10 +356,8 @@ class Index extends Component
         }
 
         unset($this->trips);
-        Flux::modal('trip-form')->close();
-        $this->resetForm();
 
-        Flux::toast(variant: 'success', text: $trip->wasRecentlyCreated ? __('Viaje creado.') : __('Viaje actualizado.'));
+        return $trip;
     }
 
     /**
@@ -264,7 +378,7 @@ class Index extends Component
      */
     public function resetForm(): void
     {
-        $this->reset(['editingId', 'truck_id', 'driver_id', 'route_id', 'rate_agreement_id', 'distance', 'price']);
+        $this->reset(['editingId', 'truck_id', 'driver_id', 'route_id', 'rate_agreement_id', 'distance', 'price', 'price_suggested', 'price_suggested_from']);
         $this->distance_estimated = true;
         $this->actual_end = now()->toDateString();
         $this->resetErrorBag();

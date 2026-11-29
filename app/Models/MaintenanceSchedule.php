@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Enums\MaintenanceIntervalType;
+use App\Services\Maintenance\OdometerEstimator;
 use Database\Factories\MaintenanceScheduleFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -82,16 +83,20 @@ class MaintenanceSchedule extends Model
 
     /**
      * `AL_DIA`, `PROXIMO`, or `VENCIDO` per the business rule in
-     * docs/business/discovery.md §I.
+     * docs/business/discovery.md §I, measured against the truck's estimated
+     * odometer today (last reading + km of later trips, `OdometerEstimator`).
+     *
+     * @param  float|null  $currentOdometer  The truck's estimate, when already computed for many trucks at once.
      */
-    public function status(): string
+    public function status(?float $currentOdometer = null): string
     {
         $dueAt = $this->nextDueOdometer();
-        $current = (float) ($this->truck->current_odometer ?? 0);
 
-        if ($dueAt === null) {
+        if ($dueAt === null || $this->truck === null) {
             return 'AL_DIA';
         }
+
+        $current = $currentOdometer ?? app(OdometerEstimator::class)->forTruck($this->truck);
 
         if ($current >= $dueAt) {
             return 'VENCIDO';
@@ -112,11 +117,17 @@ class MaintenanceSchedule extends Model
      */
     public static function alertCounts(): array
     {
-        $statuses = self::query()
+        $schedules = self::query()
             ->where('active', true)
             ->with('truck')
-            ->get()
-            ->map(fn (self $schedule) => $schedule->status());
+            ->get();
+
+        // Estimate every truck's odometer once, not once per schedule.
+        $odometers = app(OdometerEstimator::class)->forTrucks(
+            $schedules->map(fn (self $schedule) => $schedule->truck)->filter()
+        );
+
+        $statuses = $schedules->map(fn (self $schedule) => $schedule->status($odometers[$schedule->truck_id] ?? null));
 
         return [
             'overdue' => $statuses->filter(fn (string $status) => $status === 'VENCIDO')->count(),

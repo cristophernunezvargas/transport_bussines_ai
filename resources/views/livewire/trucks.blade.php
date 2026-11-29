@@ -39,7 +39,7 @@
                         <flux:table.cell>{{ $truck->internal_no ?? '—' }}</flux:table.cell>
                         <flux:table.cell>{{ $truck->vehicle_type->label() }}</flux:table.cell>
                         <flux:table.cell>{{ trim(($truck->make ?? '').' '.($truck->model ?? '')) ?: '—' }}</flux:table.cell>
-                        <flux:table.cell>{{ number_format((float) $truck->current_odometer) }} km</flux:table.cell>
+                        <flux:table.cell>{{ number_format($this->odometers[$truck->id] ?? (float) $truck->current_odometer) }} km</flux:table.cell>
                         <flux:table.cell>
                             <flux:badge :color="$truck->status->value === 'active' ? 'green' : 'zinc'" size="sm">
                                 {{ $truck->status->label() }}
